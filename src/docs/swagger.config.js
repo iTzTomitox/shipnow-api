@@ -24,8 +24,8 @@ const swaggerOptions = {
       { name: 'Health', description: 'Estado de la API y de su conexión con MongoDB' },
       { name: 'Users', description: 'Usuarios con rol admin, user (cliente) o driver (repartidor)' },
       { name: 'Products', description: 'Catálogo; el estado se calcula a partir del stock' },
-      { name: 'Orders', description: 'Pedidos, transiciones de estado y tracking' },
-      { name: 'Deliveries', description: 'Entregas y asignación de repartidor' },
+      { name: 'Orders', description: 'Envíos (pedidos): alta, consulta, transiciones de estado, tracking y comprobante' },
+      { name: 'Deliveries', description: 'Entregas del envío y asignación de repartidor' },
       { name: 'Mocks', description: 'Herramienta interna: datos simulados (no disponible en producción)' },
       { name: 'Logger', description: 'Herramienta interna: prueba del logger (no disponible en producción)' }
     ]

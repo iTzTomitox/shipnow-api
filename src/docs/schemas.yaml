@@ -394,6 +394,7 @@ components:
 
     OrderBase:
       type: object
+      description: Envío (pedido) de ShipNow. Campos comunes a todas las respuestas
       required: [_id, items, deliveryAddress, total, status, priority]
       properties:
         _id:
@@ -425,7 +426,7 @@ components:
           format: date-time
 
     Order:
-      description: Pedido recién creado (customer como id)
+      description: Envío (pedido) recién creado (customer como id)
       allOf:
         - $ref: '#/components/schemas/OrderBase'
         - type: object
@@ -434,7 +435,7 @@ components:
               $ref: '#/components/schemas/ObjectId'
 
     OrderDetail:
-      description: Pedido con los datos del cliente (respuesta de lecturas y cambios de estado)
+      description: Envío (pedido) con los datos del cliente (respuesta de lecturas y cambios de estado)
       allOf:
         - $ref: '#/components/schemas/OrderBase'
         - type: object

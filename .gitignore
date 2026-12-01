@@ -6,3 +6,7 @@ logs/
 uploads/
 coverage/
 *.log
+# Temporales del sistema y editores
+*.tmp
+.DS_Store
+Thumbs.db
