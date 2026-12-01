@@ -1,16 +1,15 @@
 import config from './config/index.js'
-import logger from './config/logger.js'
+import logger, { closeLogger } from './config/logger.js'
 import app from './app.js'
 import { connectDB, disconnectDB } from './config/db.js'
 
 const SHUTDOWN_TIMEOUT_MS = 10000 // si algo se cuelga al cerrar, se fuerza la salida
 
-// Registra una falla crítica y termina el proceso recién cuando el logger
-// terminó de escribir (si saliéramos de inmediato, el log podría perderse)
+// Registra una falla crítica y termina el proceso recién cuando los archivos de log
+// terminaron de escribirse (si saliéramos de inmediato, el log podría perderse)
 const exitWithFatal = (message, error) => {
   logger.fatal(`${message}: ${error?.message ?? error}`)
-  logger.on('finish', () => process.exit(1))
-  logger.end()
+  closeLogger().then(() => process.exit(1))
   setTimeout(() => process.exit(1), 3000).unref() // seguridad: no esperar para siempre
 }
 
@@ -35,8 +34,8 @@ const shutdown = (server) => async (signal) => {
     try {
       await disconnectDB()
       logger.info('Servidor y conexión a MongoDB cerrados')
-      logger.on('finish', () => process.exit(0))
-      logger.end()
+      await closeLogger()
+      process.exit(0)
     } catch (error) {
       exitWithFatal('Error al cerrar la conexión con MongoDB', error)
     }

@@ -23,10 +23,7 @@ const line = winston.format.printf(({ timestamp, level, message, ...meta }) => {
 const timestamp = winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' })
 
 const fileFormat = winston.format.combine(timestamp, line)
-// Colores solo en desarrollo: en producción la consola la leen herramientas (docker logs),
-// y los códigos de color ensuciarían el texto
-const consoleFormat = (colors) =>
-  colors ? winston.format.combine(timestamp, winston.format.colorize(), line) : fileFormat
+const consoleFormat = winston.format.combine(timestamp, winston.format.colorize(), line)
 
 // Archivo rotado por día: logs/AAAA-MM-DD/<name>.log
 const rotatingFile = (name, level) =>
@@ -43,10 +40,9 @@ const rotatingFile = (name, level) =>
 export const resolveLoggerOptions = ({ nodeEnv, logLevel }) => ({
   level: logLevel,
   silent: nodeEnv === 'test',
-  // Consola también en producción: en un contenedor es el canal de logs (docker logs lee
-  // stdout) y los archivos de adentro se pierden si se borra el contenedor
-  console: nodeEnv !== 'test',
-  colors: nodeEnv === 'development',
+  // Consola solo en desarrollo; en producción los logs van a los archivos
+  // (en Docker, a un volumen: ver docker-compose.yml)
+  console: nodeEnv === 'development',
   files: nodeEnv === 'test'
     ? []
     : [
@@ -58,7 +54,7 @@ export const resolveLoggerOptions = ({ nodeEnv, logLevel }) => ({
 export const createLogger = (settings) => {
   const options = resolveLoggerOptions(settings)
   const transports = options.files.map(({ name, level }) => rotatingFile(name, level))
-  if (options.console) transports.push(new winston.transports.Console({ format: consoleFormat(options.colors) }))
+  if (options.console) transports.push(new winston.transports.Console({ format: consoleFormat }))
 
   return winston.createLogger({
     levels: LOG_LEVELS,
@@ -70,5 +66,19 @@ export const createLogger = (settings) => {
 
 // Logger único de la aplicación: se importa desde cualquier archivo
 const logger = createLogger(config)
+
+// Cierra el logger y resuelve recién cuando cada archivo terminó de escribirse en disco.
+// No alcanza con el 'finish' del logger (ni con el de cada transporte): llegan cuando la
+// última línea fue *recibida*, no *escrita*, y si el proceso sale ahí esas líneas se pierden.
+// Por eso se espera el cierre del stream de cada archivo (logStream.end con callback).
+export const closeLogger = () =>
+  new Promise((resolve) => {
+    const files = logger.transports.filter((transport) => transport instanceof DailyRotateFile)
+    logger.once('finish', async () => {
+      await Promise.all(files.map((file) => new Promise((done) => file.logStream.end(done))))
+      resolve()
+    })
+    logger.end()
+  })
 
 export default logger
