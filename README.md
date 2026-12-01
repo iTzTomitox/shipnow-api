@@ -18,6 +18,7 @@ API REST de logística para gestionar usuarios, productos, pedidos y entregas. P
 
 ## Índice
 
+0. [Criterios de la entrega final: dónde se cumplen](#criterios-de-la-entrega-final-dónde-se-cumplen)
 1. [Tecnologías](#tecnologías)
 2. [Instalación y ejecución local](#instalación-y-ejecución-local)
 3. [Ejecución con Docker](#ejecución-con-docker)
@@ -34,6 +35,22 @@ API REST de logística para gestionar usuarios, productos, pedidos y entregas. P
 14. [Testing](#testing)
 15. [Rendimiento, seguridad y robustez](#rendimiento-seguridad-y-robustez)
 16. [Notas](#notas)
+
+## Criterios de la entrega final: dónde se cumplen
+
+| # | Criterio | Dónde está | Cómo verificarlo |
+|---|---|---|---|
+| 1 | **Arquitectura por capas** (Controller → Service → Repository) | `src/routes`, `src/controllers`, `src/services`, `src/repositories`, `src/models` | Ningún router, controller ni service importa un modelo: `grep -rn "models/" src/routes src/controllers src/services` no devuelve nada. Ver [Arquitectura](#arquitectura-por-capas) |
+| 2 | **Mocks** con las constantes del proyecto | `src/mocks/` (importan `USER_ROLES`, `ORDER_STATUS`, `DELIVERY_STATUS`, etc. de `src/constants`) | `GET /api/mocks/users?qty=3` (en desarrollo); tests `tests/unit/mocks.test.js` y `tests/functional/mocks.test.js`. Ver [Mocks](#mocks--apimocks) |
+| 3 | **Manejo global de errores** | `src/middlewares/errorHandler.middleware.js`, `src/errors/errorDictionary.js` | `GET /api/noexiste` → 404 `ROUTE_NOT_FOUND`; todos los tests de error usan `expectError()` contra el diccionario. Ver [Manejo de errores](#manejo-de-errores) |
+| 4 | **Logging con Winston** (`error.log`, `combined.log`, consola solo en desarrollo) | `src/config/logger.js`; `logs/` en `.gitignore` | `GET /api/loggerTest` y revisar `logs/<fecha>/`; test `tests/unit/logger.test.js`. Ver [Logging](#logging) |
+| 5 | **Swagger** en `/api/docs` (envíos, tracking, usuarios, mocks, logger, health y archivos) | `src/docs/*.yaml` y `src/docs/swagger.config.js` | Abrir `/api/docs`; tests `tests/functional/docs.test.js` y `production.test.js`. Ver [Swagger](#documentación-interactiva-swagger) |
+| 6 | **Testing funcional** (Mocha, Chai, Supertest) con base de prueba independiente | `tests/` (MongoDB en memoria en `tests/setup.js`) | `npm test` → 168 tests; flujo completo del envío en `tests/functional/flow.test.js`. Ver [Testing](#testing) |
+| 7 | **Carga de archivos con Multer** (documentos de usuario y comprobantes de envío) | `src/middlewares/upload.middleware.js`, `src/models/fileMetadata.schema.js` | `POST /api/users/:uid/documents` y `POST /api/orders/:oid/proof`; test `tests/functional/uploads.test.js`. `uploads/` no se versiona. Ver [Carga de archivos](#carga-de-archivos) |
+| 8 | **Performance y producción** (variables centralizadas, `.env.example`, health check, límites, endpoints internos) | `src/config/`, `.env.example`, `src/routes/health.router.js`, `src/utils/pagination.js` | `GET /api/health`; tests `health.test.js`, `pagination.test.js`, `security.test.js` y `production.test.js`. Ver [Variables de entorno](#variables-de-entorno) y [Rendimiento](#rendimiento-seguridad-y-robustez) |
+| 9 | **Dockerización** (Dockerfile multi-stage, `.dockerignore`, `docker-compose.yml` con healthcheck de MongoDB) | `Dockerfile`, `.dockerignore`, `docker-compose.yml` | `docker compose up -d --build` y abrir `http://localhost:8080/api/health`. Ver [Ejecución con Docker](#ejecución-con-docker) |
+
+**No se suben al repositorio** (están en `.gitignore`): `node_modules`, `.env`, `logs/`, `uploads/`, `coverage/`, `*.log` y archivos temporales. Los tests guardan sus archivos subidos en `node_modules/.cache` y los borran al terminar, así `uploads/` nunca queda con basura de pruebas.
 
 ## Tecnologías
 
@@ -78,25 +95,26 @@ npm test
 
 ## Ejecución con Docker
 
-La imagen corre la API en **modo producción**: sin mocks ni prueba del logger, sin `details` en los errores y con logs desde `info`. Hay dos formas de usarla.
+La imagen corre la API en **modo producción** (puerto **8080**): sin mocks ni prueba del logger, sin `details` en los errores y con logs desde `info`, solo en archivos. Hay dos formas de usarla.
 
 ### Opción A: Docker Compose (API + MongoDB, recomendada)
 
-Levanta la API y una base MongoDB propia con un solo comando. No necesita `.env` ni Atlas.
+Levanta la API y una base MongoDB propia con un solo comando. No necesita `.env` ni Atlas: las variables están en el `docker-compose.yml`.
 
 ```bash
 docker compose up -d --build
 ```
 
+(Con la versión anterior de Docker el comando es `docker-compose up -d --build`; hacen lo mismo.)
+
 ```bash
 docker compose ps
 ```
 
-Los dos servicios tienen que aparecer como `healthy`. La API queda en [http://localhost:8080/api/docs](http://localhost:8080/api/docs).
+MongoDB tiene que aparecer como `healthy` y la API como `Up`. La API queda en [http://localhost:8080/api/docs](http://localhost:8080/api/docs), y el health check en [http://localhost:8080/api/health](http://localhost:8080/api/health).
 
 | Comando | Qué hace |
 |---|---|
-| `docker compose logs -f api` | Sigue los logs de la API |
 | `docker compose down` | Detiene y borra los contenedores; los **datos se conservan** en los volúmenes |
 | `docker compose down -v` | Detiene todo y **borra también los datos** (base, archivos subidos y logs) |
 
@@ -104,13 +122,13 @@ Decisiones del `docker-compose.yml`:
 
 | Decisión | Por qué |
 |---|---|
-| `depends_on` con `condition: service_healthy` | La API arranca recién cuando MongoDB responde al `ping`; si arrancara antes, la conexión fallaría y la API no levantaría |
+| `healthcheck` en MongoDB + `depends_on` con `condition: service_healthy` | La API arranca recién cuando MongoDB responde al `ping`; si arrancara antes, la conexión fallaría y la API no levantaría |
 | `MONGODB_URI: mongodb://mongo:27017/shipnow` | Dentro de la red de Compose, cada servicio se llama por su nombre (`mongo`) |
 | MongoDB sin `ports` | La base solo es accesible desde la API, no desde afuera; por eso en este entorno local no usa usuario y clave |
 | Volúmenes `mongo-data`, `uploads` y `logs` | Los datos, los archivos subidos y los logs sobreviven a `docker compose down` y a reconstruir la imagen |
 | `restart: unless-stopped` | Si un contenedor se cae, Docker lo vuelve a levantar |
 
-Si MongoDB se cae, `/api/health` responde 503 y Docker marca la API como `unhealthy`; cuando MongoDB vuelve, la API se reconecta sola.
+Si MongoDB se cae, `/api/health` responde 503; cuando MongoDB vuelve, la API se reconecta sola.
 
 ### Opción B: solo la API, con tu base de Atlas
 
@@ -132,15 +150,7 @@ docker run -d --name shipnow -p 8080:8080 --env-file .env -e NODE_ENV=production
 curl http://localhost:8080/api/health
 ```
 
-```bash
-docker ps
-```
-
-```bash
-docker logs shipnow
-```
-
-En cuanto pasa el primer chequeo (unos segundos), `docker ps` muestra el contenedor como `healthy`: Docker consulta `/api/health` por su cuenta. Swagger queda en [http://localhost:8080/api/docs](http://localhost:8080/api/docs).
+Swagger queda en [http://localhost:8080/api/docs](http://localhost:8080/api/docs).
 
 4. Detener el contenedor (con apagado ordenado) y borrarlo:
 
@@ -152,18 +162,27 @@ docker stop shipnow
 docker rm shipnow
 ```
 
+### Logs y uploads en Docker
+
+En producción los logs **no salen por consola** (la consola es solo para desarrollo): se escriben en `logs/<fecha>/combined.log` y `error.log` dentro del contenedor, y con Compose quedan en el volumen `logs`. Para leerlos:
+
+```bash
+docker compose exec api sh -c "cat logs/*/combined.log"
+```
+
+Los archivos subidos quedan en el volumen `uploads`. Ninguno de los dos entra a la imagen ni al repositorio.
+
 ### Decisiones del Dockerfile (aplican a las dos opciones)
 
 | Decisión | Por qué |
 |---|---|
+| **Multi-stage** (etapa `deps` + imagen final) | La primera etapa instala las dependencias; la imagen final solo copia `node_modules` ya instalado, `package.json` y `src`. No arrastra la caché de npm ni nada del proceso de instalación |
 | `node:24-alpine` | Imagen mínima (menos tamaño y menos superficie de ataque), con la misma versión mayor de Node que en desarrollo |
 | Copiar primero `package*.json` y después `src` | Docker cachea por capas: si solo cambia el código, no reinstala las dependencias |
 | `npm ci --omit=dev` | Instala exactamente lo del `package-lock.json` y sin las herramientas de testing |
 | Usuario `node` (no root) | Si alguien compromete la app, no controla el contenedor |
-| `HEALTHCHECK` contra `/api/health` | Docker sabe si la API está sana (503 si se cae MongoDB) |
-| `CMD ["node", "src/server.js"]` en lugar de `npm start` | Node recibe directamente el `SIGTERM` de `docker stop` y hace el apagado ordenado |
-| Logs por consola | `docker logs` lee la salida del proceso; los archivos de `logs/` dentro del contenedor se pierden al borrarlo |
-| `.dockerignore` | El `.env` (secretos), `node_modules` de Windows, `.git`, logs, uploads y tests no entran a la imagen |
+| `CMD ["npm", "start"]` | Ejecuta la app con el script del proyecto; `docker stop` dispara el apagado ordenado |
+| `.dockerignore` | El `.env` (secretos), `node_modules` de Windows, `.git`, logs, uploads, coverage, tests y temporales no entran a la imagen |
 
 ## Variables de entorno
 
@@ -181,6 +200,8 @@ docker rm shipnow
 Error: Faltan variables de entorno críticas: MONGODB_URI. Revisá tu archivo .env (el modelo está en .env.example)
 ```
 
+No aplican un secreto de JWT (la API no tiene autenticación) ni URLs de servicios externos (no consume ninguno).
+
 `process.env` se lee **únicamente** en `src/config/env.config.js`; el resto del proyecto importa el objeto de configuración ya validado y congelado.
 
 ### Diferencias por entorno
@@ -192,7 +213,7 @@ Error: Faltan variables de entorno críticas: MONGODB_URI. Revisá tu archivo .e
 | Swagger (`/api/docs`, `/api/docs.json`) | Completo | Sin las herramientas internas | Completo |
 | Mocks (`/api/mocks/*`) y `GET /api/loggerTest` | Sí | **No se montan** (404) | Sí |
 | `details` en las respuestas de error | Sí | **No** | Sí |
-| Logs | Consola con colores y archivos, desde `debug` | Consola sin colores y archivos, desde `info` | Silenciosos |
+| Logs | Consola y archivos, desde `debug` | Solo archivos, desde `info` | Silenciosos |
 
 **Criterio para los endpoints internos:** un endpoint es interno si existe para desarrollar o probar, y no para los clientes de la API. Mocks y `loggerTest` son internos: en producción **no se montan** (no basta con ocultarlos de Swagger, porque una ruta montada se puede llamar igual) y tampoco se documentan. Por qué los demás sí quedan en producción:
 
@@ -637,7 +658,7 @@ En Winston, **menor número = más importante**, y el nivel mínimo incluye todo
 | Entorno | Nivel mínimo | Consola | `error.log` | `combined.log` |
 |---|---|---|---|---|
 | `development` | `debug` | Sí, con colores | `error` y `fatal` | `info` en adelante |
-| `production` | `info` | Sí, sin colores (la lee `docker logs`) | `error` y `fatal` | `info` en adelante |
+| `production` | `info` | No | `error` y `fatal` | `info` en adelante |
 | `test` | — | No (silencioso) | No | No |
 
 El nivel mínimo se puede cambiar con la variable opcional `LOG_LEVEL`.
@@ -763,7 +784,7 @@ El script `pretest` ejecuta `npm install --include=dev` antes de cada `npm test`
 | **Página y total en paralelo** | Cada listado hace la consulta de la página y el `countDocuments` con `Promise.all` |
 | **Límite del body JSON (100 KB)** | Un body más grande se corta antes de parsearlo y responde 413 `PAYLOAD_TOO_LARGE` (los archivos tienen su propio límite de 5 MB) |
 | **Cabeceras de seguridad (Helmet)** | Todas las respuestas llevan `X-Content-Type-Options: nosniff`, `X-Frame-Options`, una `Content-Security-Policy` y demás cabeceras, y no llevan `X-Powered-By` (no se revela que es Express). La CSP no fuerza HTTPS (`upgrade-insecure-requests` desactivado) porque la API puede servirse por HTTP, por ejemplo en Docker en localhost |
-| **Apagado ordenado** | Con `SIGTERM` (lo manda `docker stop`) o `SIGINT` (Ctrl+C), el servidor deja de aceptar conexiones, termina las requests en curso, cierra MongoDB y recién ahí sale. Si tarda más de 10 segundos, fuerza la salida |
+| **Apagado ordenado** | Con `SIGTERM` (lo manda `docker stop`) o `SIGINT` (Ctrl+C), el servidor deja de aceptar conexiones, termina las requests en curso, cierra MongoDB, espera a que los archivos de log terminen de escribirse y recién ahí sale. Si tarda más de 10 segundos, fuerza la salida |
 
 ## Notas
 
